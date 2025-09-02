@@ -1,43 +1,245 @@
-# `app-router`
+# 🧭 App Router Abstraction
 
-This package is an abstract shell that allows our deeply nested components (in `ui-components`) or other packages (`hooks` `useDeepLinkNavigation()` hook for example) to be able to assume there is a router but not to need to know the implementation details or import a framework specific router.
+An **abstract app-router** that works seamlessly across **Next.js 15 App Router** and **React Router v7**.  
+This library exposes a **unified navigation interface**, **router events**, and **standardized access** to path/params/query so your app code doesn’t care which router it’s running on.
 
-During the migration from React -> Nextjs this was necessary because we need to support both `react-router` and Nextjs's file based router in parallel by the same components/hooks/utils. Today, we don't necessarily care about this because we have fully migrated to Nextjs. However, it's possible we introduce another React app in the future so the isolation doesn't hurt. Additionally, there are other reasons we need an abstraction here. Read on ->
+> Why this exists: shared UI across web (Next.js) and SPA (React Router) often ends up with if/else routing code. This package removes those branches by providing a stable interface.
 
-## Router Context + Provider
+---
 
-This file/component are the entry point to the router. Each app needs to have one root level instance of the `<RouterProvider>` that wraps the whole app. It accepts whatever router the app chooses to implement and makes those apis available to the whole app (including ui-components, hooks, etc). It also creates a uniform interface to handle the minor differences between routers (ex `push` in nextjs vs `navigate` in react-router).
+## ✨ Features
 
-The most complex part of this component is the custom implementation of navigation events. When we migrated from the react-router to the Nextjs file based router, we found that the granularity of navigation events we required for app (for example - for focus restoration) are not available. To accommodate this, there is a zustand location store that pushes and pops keys so that we have unique ids for each route (see more on this below).
+- 🚦 **Unified API** for both Next.js and React Router
+- 🎯 **Standardized router events**: `onNavigateStart`, `onNavigateEnd`
+- 🔑 **History key tracking** per location
+- 🔄 **App restart support** (useful for kiosk/TV/embedded contexts)
+- 🔍 **Params & search params** exposed in a consistent shape
+- ⚡ **Route prefetch** passthrough (no-op when unsupported)
+- 🧱 Small, framework-agnostic provider that you adapt with tiny wrappers
 
-The Router Provider here is responsible for listening to changes to the location store and responding with the correct invocation on the router api (ex `event == 'back'` -> pop a key from location store and navigate back)
+---
 
-## useAppRouter
+## 📦 Installation
 
-This is mostly just a wrapper that providers easier access to the state in the Router Context. But it also manages some meaningful logic like generating ids for the location store.
+```bash
+npm install @natemac/app-router
+# or
+yarn add @natemac/app-router
+pnpm add @natemac/app-router
+```
 
-> **⚠️ WARNING:** This hooks is used upwards of 60x across our monorepo and this will likely only increase. At any one time, we could have 100s of this hook on actively mounted components. For this reason, it's **extremely** important to consider performance here. Memoization is critical.
+---
 
-## useAppRouterEvents
+## 🧰 Core Concepts
 
-Exposes hooks to app navigation events - `onNavigateEnd` and `onNavigateStart`. These are exposed listeners that provide critical hooks for things like page focus restoration and adding focus entries to manage the menu's state.
+This package centers around a single provider and a context:
 
-## useCombinedEffect
+- `RouterProvider` – wraps your app and wires your platform/router specifics.
+- `RouterProviderContext` – consume to use `navigate`, `back`, `prefetch`, etc.
+- **Events** – get callbacks when navigations start/end along with `historyKey`s.
 
-Just a utility hook that only fires when both provided dependencies change. This is important because we need to listen to both `pathname` and `historyKey` changes to know when a route has fully transitioned.
+The exposed **interface** (context value) is:
 
-## useHistoryKey
+```ts
+type RouterContextType = {
+  back: () => void;
+  navigate: (path: string) => void;
+  params: object;
+  prefetch: (route: string) => void;
+  restartApp: () => void;
+  searchParams: URLSearchParams;
+};
+```
 
-For internal use only - it returns the top of the stack of history keys in the location store.
+Provider **props**:
 
-> **💡 Note:** If an external package/app needs the current historyKey, it should do this via the `getHistoryKey()` method available via the `useAppRouter()` hook.
+```ts
+type RouterProviderProps = {
+  back: () => void;
+  children: React.ReactNode;
+  navigate: (path: string) => void;
+  onNavigateEnd?: (e: { historyKey: string; pathname: string }) => void;
+  onNavigateStart?: (e: {
+    historyKey: string; // current page key
+    nextHistoryKey: string; // about to navigate to this key
+    pathname: string; // current pathname
+  }) => void;
+  params: object;
+  pathname: string;
+  prefetch: (route: string) => void;
+  restartApp: () => void;
+  searchParams: URLSearchParams;
+};
+```
 
-## useLocationStore
+> Internals such as `useCombinedEffect`, `useHistoryKey`, `useLocationStore` are implementation details of this package and **do not need** to be imported in your app.
 
-Zustand store that maintains stack of history keys, current navigation actions, and other router related state like params and searchParams.
+---
 
-For internal use only. All necessary information is exposed via the `useAppRouter()` hook.
+## 🚀 Quick Start
 
-## useParams and useSearchParams
+Wrap your app with `RouterProvider` and pass the functions/values from your router.
 
-For consistency with mainstream routing libraries, this data is available via bespoke hooks instead of being included with the `useAppRouter()` hook. But there's not really a specific reason other than consistency.
+### Next.js 15 (App Router)
+
+> Place this in a **Client Component** (add `'use client'` at the top).
+
+```tsx
+"use client";
+
+import {
+  useRouter,
+  usePathname,
+  useSearchParams,
+  useParams,
+} from "next/navigation";
+import { RouterProvider } from "@natemac/app-router";
+
+export default function NextRouterAdapter({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const router = useRouter();
+  const pathname = usePathname() || "/";
+  const searchParams = useSearchParams();
+  const params = useParams();
+
+  return (
+    <RouterProvider
+      back={() => router.back()}
+      navigate={(path) => router.push(path)}
+      prefetch={(path) => router.prefetch?.(path)}
+      restartApp={() => window.location.reload()}
+      params={params}
+      pathname={pathname}
+      searchParams={searchParams}
+      onNavigateStart={({ pathname, nextHistoryKey }) => {
+        console.log("[start]", pathname, "→", nextHistoryKey);
+      }}
+      onNavigateEnd={({ pathname, historyKey }) => {
+        console.log("[end]", pathname, "→", , historyKey);
+      }}
+    >
+      {children}
+    </RouterProvider>
+  );
+}
+```
+
+### React Router v7
+
+```tsx
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
+import { RouterProvider } from "@natemac/app-router";
+
+export function RR7RouterAdapter({ children }: { children: React.ReactNode }) {
+  const navigateRR = useNavigate();
+  const location = useLocation();
+  const params = useParams();
+  const [search] = useSearchParams();
+
+  return (
+    <RouterProvider
+      back={() => navigateRR(-1)}
+      navigate={(path) => navigateRR(path)}
+      prefetch={() => {
+        /* no-op in RR7 */
+      }}
+      restartApp={() => window.location.reload()}
+      params={params as object}
+      pathname={location.pathname}
+      searchParams={new URLSearchParams(search.toString())}
+      onNavigateStart={({ pathname, nextHistoryKey }) => {
+        console.log("[start]", pathname, "→", nextHistoryKey);
+      }}
+      onNavigateEnd={({ pathname, historyKey }) => {
+        console.log("[end]", pathname, "→", historyKey);
+      }}
+    >
+      {children}
+    </RouterProvider>
+  );
+}
+```
+
+---
+
+## 🛠 Using the Context
+
+Consume the context anywhere in your tree:
+
+```tsx
+import * as React from "react";
+import { useAppRouter, useSearchParams } from "@natemac/app-router";
+
+export function NavButtons() {
+  const { navigate, back } = useAppRouter();
+  const searchParams = useSearchParams();
+
+  const id = searchParams.get("id") ?? "42";
+
+  return (
+    <div>
+      <button onClick={() => back()}>Back</button>
+      <button onClick={() => navigate(`/profile?id=${id}`)}>Profile</button>
+    </div>
+  );
+}
+```
+
+---
+
+## 📡 Navigation Events
+
+Two optional callbacks let you observe navigation:
+
+- **`onNavigateStart`**: fires before navigation occurs.
+- **`onNavigateEnd`**: fires once the navigation is observed (history key/path updated).
+
+Event payloads:
+
+```ts
+type NavigationEventProps = {
+  historyKey: string;
+  pathname: string;
+};
+// onNavigateStart gets { historyKey, nextHistoryKey, pathname }
+```
+
+> **Note:** `historyKey` is a best-effort unique identifier for the current entry. Different routers expose different primitives; this package normalizes them to a string key.
+
+---
+
+## 🧩 Patterns & Tips
+
+- **Prefetching**: In Next.js, `router.prefetch` is supported; in RR7 it’s a no-op. Your app code can still call `prefetch` safely.
+- **URLSearchParams**: Standardized as `URLSearchParams` across both routers. Next’s `ReadonlyURLSearchParams` is converted in the adapter.
+- **SSR**: Place adapters inside client boundaries when using Next.js hooks.
+
+---
+
+## 🧱 Minimal Interface Surface (what you implement)
+
+If you create your own adapter, you only need to provide:
+
+- `back(): void`
+- `navigate(path: string): void`
+- `prefetch(route: string): void` (can be a no-op)
+- `restartApp(): void`
+- `params: object`
+- `pathname: string`
+- `searchParams: URLSearchParams`
+
+The provider takes care of emitting events and tracking history keys.
+
+---
+
+## 📝 License
+
+MIT © Nathan Macfarlane
